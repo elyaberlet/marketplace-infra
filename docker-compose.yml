@@ -70,6 +70,66 @@ services:
       timeout: 5s
       retries: 10
 
+  mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-payment_db}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USERNAME:?MONGODB_USERNAME is required}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}
+    ports:
+      - "27017:27017"
+    volumes:
+      - payment_mongodb_data:/data/db
+    networks:
+      - marketplace-network
+      - public-network
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "db.adminCommand('ping').ok"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  kafka:
+    image: apache/kafka:4.4.0
+    restart: unless-stopped
+    ports:
+      - "9092:9094"
+    environment:
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    networks:
+      - marketplace-network
+      - public-network
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
   auth-service:
     build:
       context: ../auth-module
@@ -140,6 +200,7 @@ services:
       AUTH_SERVICE_URL: http://auth-service:8082
       SERVICE_ACCOUNT_USERNAME: ${SERVICE_ACCOUNT_USERNAME:?SERVICE_ACCOUNT_USERNAME is required}
       SERVICE_ACCOUNT_PASSWORD: ${SERVICE_ACCOUNT_PASSWORD:?SERVICE_ACCOUNT_PASSWORD is required}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     networks:
       - marketplace-network
     depends_on:
@@ -147,6 +208,35 @@ services:
         condition: service_healthy
       user-service:
         condition: service_started
+      auth-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+  payment-service:
+    build:
+      context: ../payment-module
+      dockerfile: Dockerfile
+    image: payment-service:latest
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SERVER_PORT: 8083
+      MONGODB_HOST: mongodb
+      MONGODB_PORT: 27017
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-payment_db}
+      MONGODB_USERNAME: ${MONGODB_USERNAME:?MONGODB_USERNAME is required}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:?MONGODB_PASSWORD is required}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://auth-service:8082/.well-known/jwks.json}
+    networks:
+      - marketplace-network
+      - public-network
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
       auth-service:
         condition: service_started
 
@@ -164,6 +254,7 @@ services:
       AUTH_SERVICE_URI: http://auth-service:8082
       USER_SERVICE_URI: http://user-service:8081
       ORDER_SERVICE_URI: http://order-service:8080
+      PAYMENT_SERVICE_URI: http://payment-service:8083
       AUTH_JWKS_URI: http://auth-service:8082/.well-known/jwks.json
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -179,6 +270,8 @@ services:
         condition: service_started
       order-service:
         condition: service_started
+      payment-service:
+        condition: service_started
       redis:
         condition: service_healthy
     healthcheck:
@@ -192,13 +285,16 @@ volumes:
   auth_postgres_data:
   user_postgres_data:
   order_postgres_data:
+  payment_mongodb_data:
+  kafka_data:
 
 networks:
-  # Внутренняя сеть: сервисы и БД без выхода наружу
+  # Internal network for microservices and databases
   marketplace-network:
     driver: bridge
     internal: true
-  # Обычная сеть: нужна, чтобы работала публикация портов на хост
+
+  # Network for services that need external/host access
   public-network:
     driver: bridge
 
