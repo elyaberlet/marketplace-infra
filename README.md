@@ -183,3 +183,45 @@ Restarting or recreating containers does not remove named volumes. Use `docker c
 - User Module
 - Order Module
 - Payment Module
+
+## Kubernetes (Minikube)
+
+### Requirements
+Docker Desktop, Minikube, kubectl, Git Bash. The `.env` file and RSA keys must be prepared as described above.
+
+### Deploy
+Run from the `marketplace-infra` directory:
+
+```bash
+minikube start --cpus=4 --memory=8192
+minikube addons enable ingress
+
+minikube image build -t marketplace-api-gateway:k8s ../api-gateway-module
+minikube image build -t marketplace-auth-service:k8s ../auth-module
+minikube image build -t marketplace-user-service:k8s ../user-module
+minikube image build -t marketplace-order-service:k8s ../order-module
+minikube image build -t marketplace-payment-service:k8s ../payment-module
+
+bash kubernetes/create-secrets.sh
+kubectl apply -R -f kubernetes/
+```
+
+### Verify
+
+```bash
+kubectl get pods,svc,ingress -n marketplace
+kubectl logs deployment/api-gateway -n marketplace
+kubectl describe pod -l app=api-gateway -n marketplace
+```
+
+### Access
+1. Run `minikube tunnel` in a terminal with administrator rights and keep it open.
+2. Add `127.0.0.1 marketplace.local` to the hosts file.
+3. Send requests to `http://marketplace.local`.
+
+### Self-healing
+
+```bash
+kubectl delete pod -l app=user-service -n marketplace
+kubectl get pods -n marketplace -w
+```
